@@ -1,3 +1,5 @@
+require('dotenv').config(); // Load environment variables from .env file
+
 const express = require('express');
 const mysql = require('mysql2');
 const cors = require('cors');
@@ -10,11 +12,11 @@ app.use(express.json());
 // Serve index.html and other static files
 app.use(express.static(__dirname));
 
-// Connect to your database
+// Connect to your database securely
 const db = mysql.createConnection({
   host: '127.0.0.1',
   user: 'root',
-  password: '12345678',
+  password: process.env.DB_PASSWORD, // 👈 This now pulls from the .env file
   database: 'airline_system',
   port: 3306,
   allowPublicKeyRetrieval: true
