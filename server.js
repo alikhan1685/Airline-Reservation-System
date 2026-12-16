@@ -140,6 +140,143 @@ app.get('/api/auth/profile/:id', (req, res) => {
 });
 
 // ==========================================
+// ADMIN: MANAGE USERS
+// ==========================================
+app.get('/api/admin/users', (req, res) => {
+  db.query(
+    'SELECT user_id, full_name, email, role, phone, created_at FROM users ORDER BY user_id DESC',
+    (err, results) => {
+      if (err) return fail(res, err);
+      res.json(results);
+    }
+  );
+});
+
+app.post('/api/admin/users', (req, res) => {
+  const { full_name, email, password, role, phone } = req.body;
+  if (!full_name || !email || !password || !role) {
+    return res.status(400).json({ error: 'Full name, email, password, and role are required.' });
+  }
+  db.query(
+    'INSERT INTO users (full_name, email, password, role, phone) VALUES (?, ?, ?, ?, ?)',
+    [full_name, email, password, role, phone || null],
+    (err) => {
+      if (err) return fail(res, err);
+      res.json({ message: 'User created successfully!' });
+    }
+  );
+});
+
+app.put('/api/admin/users/:id', (req, res) => {
+  const { id } = req.params;
+  const { full_name, email, role, phone } = req.body;
+  db.query(
+    'UPDATE users SET full_name = ?, email = ?, role = ?, phone = ? WHERE user_id = ?',
+    [full_name, email, role, phone || null, id],
+    (err) => {
+      if (err) return fail(res, err);
+      res.json({ message: 'User updated successfully!' });
+    }
+  );
+});
+
+app.delete('/api/admin/users/:id', (req, res) => {
+  const { id } = req.params;
+  db.query('DELETE FROM users WHERE user_id = ?', [id], (err) => {
+    if (err) return fail(res, err);
+    res.json({ message: 'User deleted successfully!' });
+  });
+});
+
+// ==========================================
+// ADMIN: MANAGE MENU
+// ==========================================
+app.get('/api/admin/menu', (req, res) => {
+  db.query(
+    `SELECT s.section_id, s.section_name, s.display_order AS section_order, s.is_active AS section_active,
+            o.option_id, o.option_name, o.display_order AS option_order, o.is_active AS option_active
+     FROM menu_sections s
+     LEFT JOIN menu_options o ON s.section_id = o.section_id
+     ORDER BY s.display_order, o.display_order`,
+    (err, results) => {
+      if (err) return fail(res, err);
+      const sections = [];
+      results.forEach(row => {
+        let sec = sections.find(s => s.section_id === row.section_id);
+        if (!sec) {
+          sec = {
+            section_id: row.section_id,
+            section_name: row.section_name,
+            display_order: row.section_order,
+            is_active: !!row.section_active,
+            options: []
+          };
+          sections.push(sec);
+        }
+        if (row.option_id !== null) {
+          sec.options.push({
+            option_id: row.option_id,
+            option_name: row.option_name,
+            display_order: row.option_order,
+            is_active: !!row.option_active
+          });
+        }
+      });
+      res.json(sections);
+    }
+  );
+});
+
+app.put('/api/admin/menu/option/:id', (req, res) => {
+  const { id } = req.params;
+  const { option_name, is_active, display_order } = req.body;
+  db.query(
+    'UPDATE menu_options SET option_name = ?, is_active = ?, display_order = ? WHERE option_id = ?',
+    [option_name, is_active ? 1 : 0, display_order, id],
+    (err) => {
+      if (err) return fail(res, err);
+      res.json({ message: 'Menu option updated!' });
+    }
+  );
+});
+
+app.put('/api/admin/menu/section/:id', (req, res) => {
+  const { id } = req.params;
+  const { section_name, is_active, display_order } = req.body;
+  db.query(
+    'UPDATE menu_sections SET section_name = ?, is_active = ?, display_order = ? WHERE section_id = ?',
+    [section_name, is_active ? 1 : 0, display_order, id],
+    (err) => {
+      if (err) return fail(res, err);
+      res.json({ message: 'Menu section updated!' });
+    }
+  );
+});
+
+app.post('/api/admin/menu/option', (req, res) => {
+  const { section_id, option_name, display_order } = req.body;
+  if (!section_id || !option_name) {
+    return res.status(400).json({ error: 'Section and option name are required.' });
+  }
+  db.query(
+    'INSERT INTO menu_options (section_id, option_name, display_order, is_active) VALUES (?, ?, ?, 1)',
+    [section_id, option_name, display_order || 99],
+    (err) => {
+      if (err) return fail(res, err);
+      res.json({ message: 'Menu option added!' });
+    }
+  );
+});
+
+app.delete('/api/admin/menu/option/:id', (req, res) => {
+  const { id } = req.params;
+  db.query('DELETE FROM menu_options WHERE option_id = ?', [id], (err) => {
+    if (err) return fail(res, err);
+    res.json({ message: 'Menu option deleted!' });
+  });
+});
+
+// ==========================================
 // SIDEBAR MENU API
 // ==========================================
 app.get('/api/menu', (req, res) => {
