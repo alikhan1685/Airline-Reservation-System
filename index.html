@@ -59,10 +59,10 @@
     .trend-up { color: #10a56c; }
     .trend-down { color: #e04a4a; }
     .charts-row { display: grid; grid-template-columns: 1.6fr 1fr; gap: 20px; margin-bottom: 24px; }
-    .chart-card { background: #ffffff; border-radius: 12px; padding: 20px 20px 16px 20px; box-shadow: 0 2px 10px rgba(20, 40, 70, 0.04); border: 1px solid #e6ecf3; }
-    .chart-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+    .chart-card { background: #ffffff; border-radius: 12px; padding: 16px 16px 12px 16px; box-shadow: 0 2px 10px rgba(20, 40, 70, 0.04); border: 1px solid #e6ecf3; }
+    .chart-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
     .chart-header h3 { font-size: 14px; font-weight: 700; color: #1a2c40; }
-    .chart-container { position: relative; height: 220px; width: 100%; }
+    .chart-container { position: relative; height: 170px; width: 100%; }
     .overview-row { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
     .overview-card { background: #ffffff; border-radius: 12px; padding: 18px 20px; box-shadow: 0 2px 10px rgba(20, 40, 70, 0.04); border: 1px solid #e6ecf3; overflow-x: auto; }
     .overview-card h3 { font-size: 14px; font-weight: 700; color: #1a2c40; margin-bottom: 14px; }
@@ -119,7 +119,7 @@
         <div class="chart-card"><div class="chart-header"><h3>Booking Status</h3></div><div class="chart-container"><canvas id="donutChart"></canvas></div></div>
       </div>
 
-      <div class="chart-card" style="margin-bottom: 24px;"><div class="chart-header"><h3>Revenue Trend</h3></div><div class="chart-container" style="height: 250px;"><canvas id="lineChart"></canvas></div></div>
+      <div class="chart-card" style="margin-bottom: 24px;"><div class="chart-header"><h3>Revenue Trend</h3></div><div class="chart-container" style="height: 190px;"><canvas id="lineChart"></canvas></div></div>
 
       <div class="overview-row">
         <div class="overview-card"><h3>Top Routes (by bookings)</h3><div id="top-routes-list"><div class="stat-line"><span>Loading...</span></div></div></div>
@@ -665,7 +665,7 @@
   </main>
 
   <script>
-    // --- 0. USER STATE (must be declared BEFORE role checks) ---
+    // --- 0. USER STATE ---
     let currentUserId   = localStorage.getItem('airline_user_id')   || null;
     let currentUserName = localStorage.getItem('airline_user_name') || null;
     let currentUserRole = localStorage.getItem('airline_user_role') || null;
@@ -708,10 +708,9 @@
       if (!currentUserRole) return false;
       const allowed = SECTION_ROLES[sectionId];
       if (!allowed) return true;
-      return allowed.includes(currentUserRole);
+      return allowed.includes(String(currentUserRole).trim().toLowerCase());
     }
 
-    // Map menu option names -> section IDs
     function resolveOptionSection(optName) {
       const n = optName.trim().toLowerCase();
       if (n.includes("search flights")) return 'search-section';
@@ -756,7 +755,7 @@
       arrow.textContent = submenu.classList.contains("show") ? "▲" : "▼";
     };
 
-    // --- 2. NAVIGATION LOGIC (with access guard) ---
+    // --- 2. NAVIGATION LOGIC ---
     function showSection(sectionId) {
       if (!canAccessSection(sectionId)) {
         document.querySelectorAll('.content-section').forEach(sec => sec.classList.remove('active'));
@@ -769,6 +768,7 @@
       document.getElementById(sectionId).classList.add('active');
       if (window.innerWidth < 640) toggleSidebar();
 
+      if (sectionId === 'dashboard-section') loadDashboardData();
       if (sectionId === 'schedule-section') loadSchedule();
       if (sectionId === 'manage-section') loadManageFlights();
       if (sectionId === 'my-bookings-section') loadMyBookings();
@@ -796,7 +796,7 @@
       if (sectionId === 'my-profile-section') loadProfile();
     }
 
-    // --- 3. LOAD MENU FROM DATABASE (filtered by role) ---
+    // --- 3. LOAD MENU ---
     async function loadMenu() {
       const menu = document.getElementById("menu");
       try {
@@ -805,16 +805,14 @@
         menu.replaceChildren();
 
         result.menu.forEach(section => {
-          // Filter options for this role first
           const visibleOptions = (section.options || []).filter(option => {
             const optName = option.option_name.trim().toLowerCase();
-            if (optName.includes("sign out")) return true; // always show sign out
+            if (optName.includes("sign out")) return true;
             const target = resolveOptionSection(option.option_name);
             if (!target) return true;
             return canAccessSection(target);
           });
 
-          // If a section has no visible options, skip the whole section
           if (visibleOptions.length === 0) return;
 
           const heading = document.createElement("button");
@@ -856,7 +854,6 @@
           menu.append(heading, submenu);
         });
 
-        // If no menu items are available (e.g. logged out), show a hint
         if (menu.children.length === 0) {
           menu.innerHTML = "<p style='padding:16px;color:#5e7183;font-size:13px;'>Please login to see the menu.</p>";
         }
@@ -865,9 +862,20 @@
       }
     }
 
-    // --- 4. DASHBOARD DATA ---
+    // --- 4. DASHBOARD DATA (CRISP + SAFE RELOAD) ---
+    let dashboardCharts = {};
+
     async function loadDashboardData() {
       try {
+        // Destroy existing chart instances first
+        Object.keys(dashboardCharts).forEach(k => {
+          try { dashboardCharts[k].destroy(); } catch (e) {}
+        });
+        dashboardCharts = {};
+
+        // Wait for layout to settle (2 animation frames) so canvas has real size
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+
         const kpiRes = await fetch(`http://localhost:3000/api/kpis`);
         const kpis = await kpiRes.json();
 
@@ -883,18 +891,82 @@
           <span style="color:#f8a64a;">${unpaid} Unpaid</span>
         `;
 
+        // BAR CHART
         const barRes = await fetch(`http://localhost:3000/api/bar-chart`);
         const barData = await barRes.json();
-        new Chart(document.getElementById('barChart'), { type: 'bar', data: { labels: barData.map(i => i.month), datasets: [{ data: barData.map(i => i.count), backgroundColor: '#1f7ae0', borderRadius: 6 }] }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } } });
+        dashboardCharts.bar = new Chart(document.getElementById('barChart'), {
+          type: 'bar',
+          data: {
+            labels: barData.map(i => i.month),
+            datasets: [{ data: barData.map(i => i.count), backgroundColor: '#1f7ae0', borderRadius: 5 }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            devicePixelRatio: window.devicePixelRatio || 2,
+            animation: { duration: 250 },
+            plugins: { legend: { display: false } },
+            scales: {
+              x: { ticks: { font: { size: 11 } } },
+              y: { ticks: { font: { size: 11 } } }
+            }
+          }
+        });
 
+        // DONUT CHART
         const donutRes = await fetch(`http://localhost:3000/api/donut-chart`);
         const donutData = await donutRes.json();
-        new Chart(document.getElementById('donutChart'), { type: 'doughnut', data: { labels: donutData.map(i => i.status), datasets: [{ data: donutData.map(i => i.count), backgroundColor: ['#1f7ae0', '#10a56c', '#f8a64a', '#7c4feb'], borderWidth: 0 }] }, options: { responsive: true, maintainAspectRatio: false, cutout: '70%' } });
+        dashboardCharts.donut = new Chart(document.getElementById('donutChart'), {
+          type: 'doughnut',
+          data: {
+            labels: donutData.map(i => i.status),
+            datasets: [{
+              data: donutData.map(i => i.count),
+              backgroundColor: ['#1f7ae0', '#10a56c', '#f8a64a', '#7c4feb'],
+              borderWidth: 0
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            devicePixelRatio: window.devicePixelRatio || 2,
+            animation: { duration: 250 },
+            cutout: '68%',
+            plugins: { legend: { labels: { font: { size: 11 }, boxWidth: 10 } } }
+          }
+        });
 
+        // LINE CHART
         const lineRes = await fetch(`http://localhost:3000/api/line-chart`);
         const lineData = await lineRes.json();
-        new Chart(document.getElementById('lineChart'), { type: 'line', data: { labels: lineData.map(i => i.month), datasets: [{ data: lineData.map(i => i.revenue), borderColor: '#1f7ae0', backgroundColor: 'rgba(31, 122, 224, 0.1)', borderWidth: 3, fill: true, tension: 0.3 }] }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } } });
+        dashboardCharts.line = new Chart(document.getElementById('lineChart'), {
+          type: 'line',
+          data: {
+            labels: lineData.map(i => i.month),
+            datasets: [{
+              data: lineData.map(i => i.revenue),
+              borderColor: '#1f7ae0',
+              backgroundColor: 'rgba(31, 122, 224, 0.10)',
+              borderWidth: 2.5,
+              fill: true,
+              tension: 0.3,
+              pointRadius: 3
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            devicePixelRatio: window.devicePixelRatio || 2,
+            animation: { duration: 250 },
+            plugins: { legend: { display: false } },
+            scales: {
+              x: { ticks: { font: { size: 11 } } },
+              y: { ticks: { font: { size: 11 } } }
+            }
+          }
+        });
 
+        // TOP ROUTES
         const routesRes = await fetch(`http://localhost:3000/api/top-routes`);
         const routesData = await routesRes.json();
         const routesList = document.getElementById('top-routes-list');
@@ -1410,7 +1482,7 @@
           <td>${f.departure_city} → ${f.arrival_city}</td>
           <td>${new Date(f.departure_time).toLocaleString()}</td>
           <td><span style="font-weight:600; color: ${f.status === 'Departed' ? '#5e7183' : '#1f7ae0'};">${f.status}</span></td>
-          <td><span style="background:#eaf2fd; color:#0066cc; padding:4px 10px; border-radius:20px; font-weight:bold;">${f.gate_number}</span></td>
+          <td><span style="background:#eaf2fd; color:#0066cc; padding:4px 10px; border-radius:20px; font-weight:bold;">${f.gate_number || 'N/A'}</span></td>
         </tr>
       `).join('');
     }
@@ -1663,7 +1735,7 @@
       }
     }
 
-    // --- 12. USER LOGIN & PROFILE FUNCTIONS ---
+    // --- 12. USER LOGIN & PROFILE ---
     async function loginUser() {
       const email = document.getElementById('loginEmail').value.trim();
       const password = document.getElementById('loginPassword').value.trim();
@@ -1693,9 +1765,14 @@
           msg.style.color = '#10a56c';
           msg.innerText = `Welcome, ${currentUserName} (${currentUserRole})!`;
 
-          // Rebuild menu for the new role and go to profile
           await loadMenu();
-          setTimeout(() => showSection('my-profile-section'), 800);
+
+          const role = String(currentUserRole || '').trim().toLowerCase();
+          if (role === 'admin' || role === 'employee') {
+            setTimeout(() => showSection('dashboard-section'), 500);
+          } else {
+            setTimeout(() => showSection('my-profile-section'), 800);
+          }
         } else {
           msg.style.color = '#e04a4a';
           msg.innerText = result.error || 'Login failed.';
@@ -1756,7 +1833,19 @@
       }
     }
 
-    // --- 13. INIT ---
+    // --- 13. RESIZE HANDLER (keeps charts crisp) ---
+    let _resizeTimer;
+    window.addEventListener('resize', () => {
+      clearTimeout(_resizeTimer);
+      _resizeTimer = setTimeout(() => {
+        const sec = document.getElementById('dashboard-section');
+        if (sec && sec.classList.contains('active')) {
+          Object.values(dashboardCharts).forEach(c => { try { c.resize(); } catch(e){} });
+        }
+      }, 200);
+    });
+
+    // --- 14. INIT ---
     window.addEventListener('DOMContentLoaded', () => {
       loadMenu();
       if (!currentUserRole) {
