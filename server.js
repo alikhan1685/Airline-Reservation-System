@@ -11,7 +11,6 @@ app.use(cors());
 app.use(express.json());
 
 // Serve ONLY the dashboard page (not server.js, package.json, etc.)
-// Finds the HTML file automatically: preferred names first, then any .html in this folder.
 const fs = require('fs');
 function findDashboardFile() {
   const preferred = ['airline-dashboard.html', 'index.html', 'dashboard.html'];
@@ -31,7 +30,7 @@ if (DASHBOARD_FILE) {
   app.get('/' + path.basename(DASHBOARD_FILE), (req, res) => res.sendFile(DASHBOARD_FILE));
 }
 
-// Pool instead of a single connection: survives MySQL idle timeouts / dropped connections
+// Pool instead of a single connection
 const db = mysql.createPool({
   host: '127.0.0.1',
   user: 'root',
@@ -51,13 +50,11 @@ db.getConnection((err, conn) => {
   conn.release();
 });
 
-// Consistent error shape: the frontend reads `result.error`
 const fail = (res, err, status = 500) => {
   console.error(err);
   return res.status(status).json({ error: err.message || String(err) });
 };
 
-// Generates a unique booking reference, retrying if the reference already exists
 function insertBooking(passengerId, flightId, price, digits, callback, attempt = 1) {
   const min = Math.pow(10, digits - 1);
   const ref = 'BK' + Math.floor(min + Math.random() * 9 * min);
@@ -72,6 +69,75 @@ function insertBooking(passengerId, flightId, price, digits, callback, attempt =
     }
   );
 }
+
+// ==========================================
+// AUTH / USERS TABLE + LOGIN
+// ==========================================
+db.query(`
+  CREATE TABLE IF NOT EXISTS users (
+    user_id INT AUTO_INCREMENT PRIMARY KEY,
+    full_name VARCHAR(100) NOT NULL,
+    email VARCHAR(100) NOT NULL UNIQUE,
+    password VARCHAR(100) NOT NULL,
+    role VARCHAR(30) NOT NULL DEFAULT 'Passenger',
+    phone VARCHAR(20),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  )
+`, (err) => {
+  if (err) return console.error('❌ Could not create users table:', err.message);
+
+  db.query('SELECT COUNT(*) AS c FROM users', (err, rows) => {
+    if (err) return console.error(err);
+    if (rows[0].c > 0) return;
+
+    const demos = [
+      ['Admin User', 'admin@airline.com', 'admin123', 'Admin', '+1 800 000 0001'],
+      ['Employee User', 'employee@airline.com', 'employee123', 'Employee', '+1 800 000 0002'],
+      ['Support User', 'support@airline.com', 'support123', 'Support', '+1 800 000 0003'],
+      ['John Passenger', 'john@example.com', 'john123', 'Passenger', '+1 800 000 0004']
+    ];
+    db.query(
+      'INSERT INTO users (full_name, email, password, role, phone) VALUES ?',
+      [demos],
+      (err) => {
+        if (err) console.error('❌ Could not seed demo users:', err.message);
+        else console.log('✅ Seeded demo users.');
+      }
+    );
+  });
+});
+
+app.post('/api/auth/login', (req, res) => {
+  const { email, password } = req.body || {};
+  if (!email || !password) {
+    return res.status(400).json({ error: 'Email and password are required.' });
+  }
+
+  db.query(
+    'SELECT user_id, full_name, email, role, phone, created_at FROM users WHERE email = ? AND password = ?',
+    [email, password],
+    (err, results) => {
+      if (err) return fail(res, err);
+      if (results.length === 0) {
+        return res.status(401).json({ error: 'Invalid email or password.' });
+      }
+      res.json({ success: true, user: results[0] });
+    }
+  );
+});
+
+app.get('/api/auth/profile/:id', (req, res) => {
+  const { id } = req.params;
+  db.query(
+    'SELECT user_id, full_name, email, role, phone, created_at FROM users WHERE user_id = ?',
+    [id],
+    (err, results) => {
+      if (err) return fail(res, err);
+      if (results.length === 0) return res.status(404).json({ error: 'User not found' });
+      res.json(results[0]);
+    }
+  );
+});
 
 // ==========================================
 // SIDEBAR MENU API
@@ -125,8 +191,6 @@ app.get('/api/menu', (req, res) => {
 // ==========================================
 // DASHBOARD APIs
 // ==========================================
-
-// 1. KPI Cards
 app.get('/api/kpis', (req, res) => {
   db.query(`
     SELECT
@@ -142,7 +206,6 @@ app.get('/api/kpis', (req, res) => {
   });
 });
 
-// 2. Bar Chart (Monthly Bookings) - grouped by year+month so different years don't merge
 app.get('/api/bar-chart', (req, res) => {
   db.query(`
     SELECT DATE_FORMAT(MIN(booking_date), '%b %Y') AS month, COUNT(*) AS count
@@ -155,7 +218,6 @@ app.get('/api/bar-chart', (req, res) => {
   });
 });
 
-// 3. Donut Chart (Booking Status)
 app.get('/api/donut-chart', (req, res) => {
   db.query(`
     SELECT status, COUNT(*) AS count
@@ -167,7 +229,6 @@ app.get('/api/donut-chart', (req, res) => {
   });
 });
 
-// 4. Line Chart (Revenue Trend)
 app.get('/api/line-chart', (req, res) => {
   db.query(`
     SELECT DATE_FORMAT(MIN(booking_date), '%b %Y') AS month, SUM(ticket_price) AS revenue
@@ -181,7 +242,6 @@ app.get('/api/line-chart', (req, res) => {
   });
 });
 
-// 5. Top Routes
 app.get('/api/top-routes', (req, res) => {
   db.query(`
     SELECT f.departure_city AS origin, f.arrival_city AS destination, COUNT(b.booking_id) AS bookings
@@ -199,7 +259,6 @@ app.get('/api/top-routes', (req, res) => {
 // ==========================================
 // FLIGHTS MANAGEMENT APIs
 // ==========================================
-
 app.get('/api/flights/search', (req, res) => {
   const query = req.query.query || '';
   const sql = `
@@ -231,7 +290,6 @@ app.post('/api/flights/book', (req, res) => {
 
     const price = results[0].price;
 
-    // Reserve the seat first (atomic: fails if the last seat was just taken)
     db.query(
       'UPDATE flights SET available_seats = available_seats - 1 WHERE flight_id = ? AND available_seats > 0',
       [flight_id],
@@ -241,7 +299,6 @@ app.post('/api/flights/book', (req, res) => {
 
         insertBooking(passenger_id, flight_id, price, 4, (err, ref) => {
           if (err) {
-            // Booking failed: give the seat back
             db.query('UPDATE flights SET available_seats = available_seats + 1 WHERE flight_id = ?', [flight_id]);
             return fail(res, err);
           }
@@ -286,7 +343,6 @@ app.delete('/api/flights/delete/:flight_id', (req, res) => {
 // ==========================================
 // BOOKINGS MANAGEMENT APIs
 // ==========================================
-
 app.post('/api/bookings/create', (req, res) => {
   const { passenger_id, flight_id, ticket_price } = req.body;
 
@@ -314,7 +370,6 @@ app.get('/api/bookings/all', (req, res) => {
 app.put('/api/bookings/update/:id', (req, res) => {
   const { id } = req.params;
   const { status, ticket_price, seat_number } = req.body;
-  // 'TBD' (sent by the frontend) must not overwrite a real seat
   const sql = `UPDATE bookings
                SET status = ?, ticket_price = ?, seat_number = COALESCE(NULLIF(?, 'TBD'), seat_number)
                WHERE booking_id = ?`;
@@ -366,7 +421,6 @@ app.get('/api/bookings/history', (req, res) => {
 // ==========================================
 // PASSENGERS MANAGEMENT APIs
 // ==========================================
-
 app.get('/api/passengers/all', (req, res) => {
   db.query('SELECT * FROM passengers ORDER BY passenger_id DESC', (err, results) => {
     if (err) return fail(res, err);
@@ -376,7 +430,6 @@ app.get('/api/passengers/all', (req, res) => {
 
 app.get('/api/passengers/search', (req, res) => {
   const query = String(req.query.query || '').trim();
-  // Numeric input -> search by ID; anything else -> search by email
   const isId = /^\d+$/.test(query);
   const sql = isId
     ? 'SELECT * FROM passengers WHERE passenger_id = ?'
@@ -405,7 +458,6 @@ app.put('/api/passengers/assistance/:id', (req, res) => {
 // ==========================================
 // CHECK-IN MANAGEMENT APIs
 // ==========================================
-
 app.get('/api/checkin/search/:booking_ref', (req, res) => {
   const { booking_ref } = req.params;
   const sql = `
@@ -429,7 +481,6 @@ app.post('/api/checkin/process', (req, res) => {
   db.query("UPDATE bookings SET status = 'Checked-In' WHERE booking_id = ?", [booking_id], (err) => {
     if (err) return fail(res, err);
 
-    // Don't create a second check-in row if one already exists
     db.query('SELECT checkin_id FROM check_ins WHERE booking_id = ?', [booking_id], (err, existing) => {
       if (err) return fail(res, err);
       if (existing.length > 0) {
@@ -456,7 +507,6 @@ app.put('/api/checkin/seat', (req, res) => {
 // ==========================================
 // OPERATIONS MANAGEMENT APIs
 // ==========================================
-
 app.get('/api/operations/boarding', (req, res) => {
   const sql = `
     SELECT c.checkin_id, c.boarding_pass_issued, c.checkin_time,
@@ -533,7 +583,6 @@ app.get('/api/operations/baggage/:tag', (req, res) => {
 // ==========================================
 // PAYMENTS MANAGEMENT APIs
 // ==========================================
-
 app.get('/api/payments/search/:id', (req, res) => {
   const { id } = req.params;
   const sql = `
@@ -572,7 +621,6 @@ app.put('/api/payments/refund/:id', (req, res) => {
   db.query('SELECT amount, status FROM payments WHERE payment_id = ?', [id], (err, results) => {
     if (err) return fail(res, err);
     if (results.length === 0) return res.status(404).json({ error: 'Payment not found' });
-    // Prevent refunding the same payment twice (or refunding unpaid ones)
     if (results[0].status !== 'Completed') {
       return res.status(400).json({ error: `Only completed payments can be refunded (current status: ${results[0].status})` });
     }
@@ -601,8 +649,6 @@ app.put('/api/payments/refund/:id', (req, res) => {
 // ==========================================
 // SUPPORT / HELP CENTER APIs
 // ==========================================
-
-// Create the table once at startup, so "Customer Support" works even before the first complaint
 db.query(`
   CREATE TABLE IF NOT EXISTS complaints (
     complaint_id INT AUTO_INCREMENT PRIMARY KEY,
@@ -617,7 +663,6 @@ db.query(`
   if (err) console.error('❌ Could not create complaints table:', err.message);
 });
 
-// 1. Submit a complaint (Help Centre)
 app.post('/api/support/complaint', (req, res) => {
   const { name, email, phone, message } = req.body;
 
@@ -635,7 +680,6 @@ app.post('/api/support/complaint', (req, res) => {
   );
 });
 
-// 2. Get all complaints (Customer Support)
 app.get('/api/support/complaints', (req, res) => {
   db.query('SELECT * FROM complaints ORDER BY created_at DESC', (err, results) => {
     if (err) return fail(res, err);
@@ -643,7 +687,6 @@ app.get('/api/support/complaints', (req, res) => {
   });
 });
 
-// 3. Update complaint status (Customer Support)
 app.put('/api/support/complaints/:id', (req, res) => {
   const { id } = req.params;
   const { status } = req.body;
